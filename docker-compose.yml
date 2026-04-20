@@ -1,0 +1,120 @@
+version: '3.9'
+
+services:
+  # Redis - Queue and Cache
+  redis:
+    image: redis:7-alpine
+    container_name: deepfake_redis
+    ports:
+      - "6379:6379"
+    networks:
+      - app-network
+    volumes:
+      - redis-data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    environment:
+      - REDIS_REPLICATION_BACKLOG_SIZE=1mb
+
+  # Node.js API Server
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    container_name: deepfake_api
+    ports:
+      - "4000:4000"
+    networks:
+      - app-network
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - uploads-volume:/uploads
+      - ./api/src:/app/src
+    environment:
+      - NODE_ENV=development
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_DB=0
+      - REDIS_RESULT_DB=1
+      - API_HOST=0.0.0.0
+      - API_PORT=4000
+      - UPLOAD_DIR=/uploads
+      - MAX_FILE_SIZE=10485760
+      - LOG_LEVEL=info
+    restart: unless-stopped
+    command: npm run dev
+
+  # Python Workers (scalable with --scale worker=3)
+  worker:
+    build:
+      context: ./worker
+      dockerfile: Dockerfile
+    networks:
+      - app-network
+    depends_on:
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_started
+    volumes:
+      - uploads-volume:/uploads
+      - ./worker:/app
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - PYTHON_ENV=production
+      - LOG_LEVEL=info
+      - MODEL_PATH=/app/model/deepfake_detector.onnx
+    restart: unless-stopped
+    stdin_open: true
+    tty: true
+
+  # React Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: deepfake_frontend
+    ports:
+      - "3000:3000"
+    networks:
+      - app-network
+    environment:
+      - VITE_API_URL=http://api:4000
+    restart: unless-stopped
+
+  # Bull Board - Queue Monitoring Dashboard
+  bull-board:
+    build:
+      context: ./bull-board
+      dockerfile: Dockerfile
+    container_name: deepfake_bull_board
+    ports:
+      - "4001:4001"
+    networks:
+      - app-network
+    depends_on:
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_started
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - BULL_BOARD_PORT=4001
+      - BULL_BOARD_HOST=0.0.0.0
+    restart: unless-stopped
+
+networks:
+  app-network:
+    driver: bridge
+
+volumes:
+  redis-data:
+  uploads-volume:

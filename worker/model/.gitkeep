@@ -1,0 +1,3 @@
+# Placeholder model file
+# Download actual ONNX model from HuggingFace or similar
+# This directory will contain: deepfake_detector.onnx (downloaded separately)
